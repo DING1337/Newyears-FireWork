@@ -5818,6 +5818,7 @@ body.is-single-file .actions .gesture-toggle {
   const FIST_CHARGE_MAX_MS = 8000;
   const FIST_CHARGE_LEVELS = [250, 900, 1700, 2700, 3900, 5200, 6500];
   const FIST_CHARGE_NAMES = ['星火', '花火', '初绽', '盛放', '流光', '华彩', '星河'];
+  const FIST_HINT_DELAY_MS = 12000;
 
   /* ---------- Shell choreography ---------- */
 
@@ -5910,6 +5911,9 @@ body.is-single-file .actions .gesture-toggle {
     gestureFpsAt: 0,
     gestureFists: new Map(),
     gestureOpenSuppress: new Map(),
+    gestureFistHintShown: false,
+    gestureFistUsed: false,
+    gestureFistHintAt: 0,
     gestureLastWandAt: new Map(),
     gestureCameraPreview: false,
     gestureHudCollapsed: false,
@@ -6672,6 +6676,7 @@ body.is-single-file .actions .gesture-toggle {
     updateFistCharges(list, now);
     updateGestureCursors(list);
     updateGestureHud(list, now);
+    maybeShowFistHint(now);
     if (dom.gestureCoach && !dom.gestureCoach.hidden) {
       if (list.length > 0) {
         state.gestureCoachHandGoneAt = 0;
@@ -6926,6 +6931,8 @@ body.is-single-file .actions .gesture-toggle {
           lastMoteAt: 0, ox: 0, oy: 0
         });
         state.gestureOpenSuppress.delete(ev.id);
+        state.gestureFistUsed = true;
+        state.gestureFistHintAt = 0;
         applyFistAttractor(state.gestureFists.get(ev.id), now);
         playGestureSfx('pull', { pan: clamp((nx - 0.5) * 1.4, -0.8, 0.8) });
       } else if (action === 'hold') {
@@ -6993,6 +7000,7 @@ body.is-single-file .actions .gesture-toggle {
       state.gestureFists.clear();
       state.gestureOpenSuppress.clear();
       state.gestureComboSuppressUntil = 0;
+      state.gestureFistHintAt = 0;
       state.gestureLastWandAt.clear();
       if (state.engine) state.engine.clearAttractor();
     }
@@ -7009,6 +7017,7 @@ body.is-single-file .actions .gesture-toggle {
   function showGestureTip(text, ms) {
     if (!dom.gestureTip) return;
     window.clearTimeout(state.gestureTipTimer);
+    dom.gestureTip.style.top = '';
     dom.gestureTip.textContent = text;
     dom.gestureTip.hidden = false;
     dom.gestureTip.classList.remove('is-show');
@@ -7018,6 +7027,29 @@ body.is-single-file .actions .gesture-toggle {
       dom.gestureTip.classList.remove('is-show');
       window.setTimeout(() => { if (!dom.gestureTip.classList.contains('is-show')) dom.gestureTip.hidden = true; }, 320);
     }, ms || 4600);
+  }
+
+  function maybeShowFistHint(now) {
+    if (state.gestureFistHintShown || state.gestureFistUsed || !state.gestureActive || !state.gestureLayout) return;
+    if (!state.gestureFistHintAt) {
+      state.gestureFistHintAt = now + FIST_HINT_DELAY_MS;
+      return;
+    }
+    if (now < state.gestureFistHintAt) return;
+    if (state.uiMode === 'hidden' || state.modalOpen || state.gestureNoticeOpen || state.gestureStarting) return;
+    state.gestureFistHintShown = true;
+    state.gestureFistHintAt = 0;
+    showGestureTip('可以试试手握拳在镜头前蓄力哦！', 6800);
+    // If the coach card is still up, put the hint just beneath it so the two
+    // never overlap; otherwise it uses the normal top-centre tip position.
+    const coach = dom.gestureCoach;
+    if (coach && !coach.hidden && coach.classList.contains('is-show') && dom.gestureTip) {
+      try {
+        const cr = coach.getBoundingClientRect();
+        const sr = dom.stage.getBoundingClientRect();
+        dom.gestureTip.style.top = Math.max(78, Math.round(cr.bottom - sr.top + 12)) + 'px';
+      } catch (e) { /* purely cosmetic */ }
+    }
   }
 
   function clearGestureLoadTimer() {
@@ -7826,6 +7858,8 @@ body.is-single-file .actions .gesture-toggle {
         fistPops: state.stats.gestureFistPops,
         fistMaxReleases: state.stats.gestureFistMaxReleases,
         fistTiers: state.stats.gestureFistTierCounts.slice(),
+        fistHintShown: state.gestureFistHintShown,
+        fistUsed: state.gestureFistUsed,
         fistCharges: Array.from(state.gestureFists.entries()).map(([id, e]) => ({
           id, spent: !!e.spent, x: Math.round(e.x), y: Math.round(e.y),
           heldMs: Math.round(performance.now() - e.startedAt),
