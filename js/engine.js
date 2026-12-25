@@ -1174,26 +1174,38 @@
       const U = this.u;
       const ux = dx / dist;
       const uy = dy / dist;
-      const n = Math.min(7, Math.max(1, Math.ceil(dist / 20)));
+      // Richer petal ribbon: denser along the stroke, two or three tiny petals
+      // per step, scattered a little to both sides. Still short-lived so it
+      // stays a light overlay on top of the fireworks.
+      const n = Math.min(16, Math.max(2, Math.ceil(dist / 11)));
+      const colors = pal.colors;
       for (let i = 0; i < n; i++) {
-        const k = (i + 0.45) / n;
-        const jitter = (Math.random() - 0.5) * 5.2;
-        const l = 0.5 + Math.random() * 0.65;
-        const speed = U * (0.018 + Math.random() * 0.04);
-        this._pushSpark({
-          x: px + dx * k - uy * jitter,
-          y: py + dy * k + ux * jitter,
-          vx: ux * speed + (Math.random() - 0.5) * U * 0.018,
-          vy: uy * speed + (Math.random() - 0.5) * U * 0.018 - U * 0.006,
-          gravity: U * 0.018, drag: 2.5 + Math.random() * 0.9,
-          life: l, maxLife: l,
-          size: (3.8 + Math.random() * 2.9) * this.base,
-          color: i % 3 === 0 ? '#fff2d6' : pal.colors[(Math.random() * pal.colors.length) | 0],
-          alpha: 0.66 + Math.random() * 0.25,
-          flicker: 6 + Math.random() * 10, flickerDepth: 0.32,
-          flickerPhase: Math.random() * TAU,
-          line: true, pointerTrail: true
-        });
+        const k = (i + 0.35 + Math.random() * 0.3) / n;
+        const bx = px + dx * k;
+        const by = py + dy * k;
+        const petals = i % 3 === 0 ? 3 : 2;
+        for (let j = 0; j < petals; j++) {
+          const jitter = (Math.random() - 0.5) * 12;
+          const along = (Math.random() - 0.5) * 8;
+          const l = 0.5 + Math.random() * 0.82;
+          const speed = U * (0.012 + Math.random() * 0.042);
+          this._pushSpark({
+            x: bx + ux * along - uy * jitter,
+            y: by + uy * along + ux * jitter,
+            vx: ux * speed + (Math.random() - 0.5) * U * 0.022,
+            vy: uy * speed + (Math.random() - 0.5) * U * 0.022 - U * 0.006,
+            gravity: U * 0.018, drag: 2.5 + Math.random() * 0.9,
+            life: l, maxLife: l,
+            size: (3.1 + Math.random() * 3.3) * this.base,
+            color: (i % 3 === 0 && j === 0) || Math.random() < 0.16
+              ? '#fff2d6'
+              : colors[(Math.random() * colors.length) | 0],
+            alpha: 0.62 + Math.random() * 0.28,
+            flicker: 6 + Math.random() * 10, flickerDepth: 0.34,
+            flickerPhase: Math.random() * TAU,
+            line: true, pointerTrail: true
+          });
+        }
       }
     }
 

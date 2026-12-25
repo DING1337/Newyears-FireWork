@@ -1193,11 +1193,11 @@
     } else if (type === 'point') {
       if (action === 'start' || action === 'hold') {
         const last = state.gestureLastWandAt.get(ev.id) || 0;
-        if (now - last > 26) {
+        if (now - last > 20) {
           state.gestureLastWandAt.set(ev.id, now);
           const px = clamp(nx, 0.01, 0.99) * state.w;
           const py = clamp(ny, 0.02, 0.95) * state.h;
-          state.engine.emitWandSpark(px, py, state.gesturePalette || 'gold', 2);
+          state.engine.emitWandSpark(px, py, state.gesturePalette || 'gold', 4);
           if (now - state.gestureSparkleAt > 140) {
             state.gestureSparkleAt = now;
             playGestureSfx('sparkle', { pan: clamp((nx - 0.5) * 1.4, -0.8, 0.8) });
@@ -1940,8 +1940,8 @@
     }
     const dx = x - tr.x;
     const dy = y - tr.y;
-    if (dx * dx + dy * dy < 9) return;
-    if (now - tr.emittedAt < 12) return;
+    if (dx * dx + dy * dy < 4) return;
+    if (now - tr.emittedAt < 9) return;
     if (state.engine) state.engine.emitPointerTrail(tr.x, tr.y, x, y, state.gesturePalette || 'gold');
     tr.x = x;
     tr.y = y;
