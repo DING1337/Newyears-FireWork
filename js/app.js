@@ -148,7 +148,6 @@
     gestureFists: new Map(),
     gestureOpenSuppress: new Map(),
     gestureFistHintShown: false,
-    gestureFistUsed: false,
     gestureFistHintAt: 0,
     gestureLastWandAt: new Map(),
     gestureCameraPreview: false,
@@ -1167,7 +1166,6 @@
           lastMoteAt: 0, ox: 0, oy: 0
         });
         state.gestureOpenSuppress.delete(ev.id);
-        state.gestureFistUsed = true;
         state.gestureFistHintAt = 0;
         applyFistAttractor(state.gestureFists.get(ev.id), now);
         playGestureSfx('pull', { pan: clamp((nx - 0.5) * 1.4, -0.8, 0.8) });
@@ -1265,17 +1263,19 @@
     }, ms || 4600);
   }
 
+  function scheduleFistHintAfterPlayback(now) {
+    if (state.gestureFistHintShown) return;
+    state.gestureFistHintAt = now + FIST_HINT_DELAY_MS;
+  }
+
   function maybeShowFistHint(now) {
-    if (state.gestureFistHintShown || state.gestureFistUsed || !state.gestureActive || !state.gestureLayout) return;
-    if (!state.gestureFistHintAt) {
-      state.gestureFistHintAt = now + FIST_HINT_DELAY_MS;
-      return;
-    }
+    if (state.gestureFistHintShown || !state.gestureFistHintAt) return;
     if (now < state.gestureFistHintAt) return;
+    if (!state.gestureActive || !state.gestureLayout) return;
     if (state.uiMode === 'hidden' || state.modalOpen || state.gestureNoticeOpen || state.gestureStarting) return;
     state.gestureFistHintShown = true;
     state.gestureFistHintAt = 0;
-    showGestureTip('可以试试手握拳在镜头前蓄力哦！', 6800);
+    showGestureTip('可以试试手握拳在镜头前蓄力哦！', 5000);
     // If the coach card is still up, put the hint just beneath it so the two
     // never overlap; otherwise it uses the normal top-centre tip position.
     const coach = dom.gestureCoach;
@@ -1746,6 +1746,7 @@
     if (state.gestureNoticeOpen) closeGestureNotice(false);
     hideGestureCoach(false);
     const now = performance.now();
+    state.gestureFistHintAt = 0;
     state.debugFrozen = false;
     state.frozenAt = 0;
     state.engine.clearScene(true);
@@ -1819,12 +1820,14 @@
       setUIMode('final');
       state.stats.uiReturns++;
       state.nextAmbientAt = Math.min(state.nextAmbientAt || now, now + 90);
+      scheduleFistHintAfterPlayback(now);
     }
   }
 
   function beginWish(text) {
     if (state.gestureNoticeOpen) closeGestureNotice(false);
     const now = performance.now();
+    state.gestureFistHintAt = 0;
     state.debugFrozen = false;
     state.frozenAt = 0;
     state.engine.clearScene(true);
@@ -1863,6 +1866,7 @@
       setUIMode('final');
       state.stats.uiReturns++;
       state.nextAmbientAt = Math.min(state.nextAmbientAt || now, now + 90);
+      scheduleFistHintAfterPlayback(now);
     }
   }
 
@@ -2095,7 +2099,6 @@
         fistMaxReleases: state.stats.gestureFistMaxReleases,
         fistTiers: state.stats.gestureFistTierCounts.slice(),
         fistHintShown: state.gestureFistHintShown,
-        fistUsed: state.gestureFistUsed,
         fistCharges: Array.from(state.gestureFists.entries()).map(([id, e]) => ({
           id, spent: !!e.spent, x: Math.round(e.x), y: Math.round(e.y),
           heldMs: Math.round(performance.now() - e.startedAt),
@@ -2165,6 +2168,7 @@
     s = clamp(s, 0, UI_RETURN_AT + 2.5);
     if (state.mode !== 'show' && state.mode !== 'afterglow') startShow('debug');
     const now = performance.now();
+    state.gestureFistHintAt = 0;
     state.debugFrozen = false;
     state.frozenAt = 0;
     state.engine.clearScene(true);
