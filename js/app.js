@@ -43,7 +43,7 @@
   };
   const GESTURE_LABELS = {
     open: '张开 · 爆开',
-    fist: '握拳 · 聚拢',
+    fist: '握拳 · 蓄力',
     point: '食指 · 星尘',
     victory: '双指 · 换色'
   };
@@ -51,6 +51,9 @@
   const SETTINGS_KEY = 'nyf_settings_v1';
   const QUALITY_TIERS = ['auto', 'smooth', 'quality'];
   const QUALITY_LABELS = { auto: '自动', smooth: '流畅', quality: '高清' };
+  const FIST_CHARGE_MAX_MS = 8000;
+  const FIST_CHARGE_LEVELS = [250, 900, 1700, 2700, 3900, 5200, 6500];
+  const FIST_CHARGE_NAMES = ['星火', '花火', '初绽', '盛放', '流光', '华彩', '星河'];
 
   /* ---------- Shell choreography ---------- */
 
@@ -142,6 +145,7 @@
     gestureLastFocused: null,
     gestureFpsAt: 0,
     gestureFists: new Map(),
+    gestureOpenSuppress: new Map(),
     gestureLastWandAt: new Map(),
     gestureCameraPreview: false,
     gestureHudCollapsed: false,
@@ -154,7 +158,9 @@
     gestureComboArmed: true,
     gestureComboUntil: 0,
     gestureComboNextAt: 0,
+    gestureComboSuppressUntil: 0,
     gestureSparkleAt: 0,
+    pointerTrail: null,
     gesturePreviewAt: 0,
     qualityTier: 'auto',
     settings: null,
@@ -171,7 +177,8 @@
       userShots: 0, lastUserTarget: null, explosions: 0, phaseStarts: 0,
       starts: 0, replays: 0, wishes: 0, uiReturns: 0, flyTime: 0,
       gestureBursts: 0, gestureFistPops: 0, gestureCycles: 0, gestureStarts: 0,
-      gestureCombos: 0, gestureOks: 0, recordings: 0
+      gestureCombos: 0, gestureOks: 0, recordings: 0,
+      gestureFistMaxReleases: 0, gestureFistTierCounts: [0, 0, 0, 0, 0, 0, 0]
     },
     engine: null,
     lastFrameAt: 0,
@@ -859,9 +866,25 @@
     const activeHands = hands.filter(h => h.gesture !== 'none');
     let key = 'none';
     let text = '等待手势';
-    if (now < state.gestureComboUntil && activeHands.length >= 2) {
+    const fistHands = activeHands.filter(h => h.gesture === 'fist');
+    if (now < state.gestureComboUntil && activeHands.length >= 2 && !fistHands.length) {
       key = 'open';
       text = '双手 · 齐放 · 金雨';
+    } else if (fistHands.length) {
+      key = 'fist';
+      let bestMs = -1;
+      for (let i = 0; i < fistHands.length; i++) {
+        const entry = state.gestureFists.get(fistHands[i].id);
+        if (!entry || entry.spent) continue;
+        bestMs = Math.max(bestMs, now - entry.startedAt);
+      }
+      if (bestMs < 0) {
+        text = '蓄力已释放 · 松开重置';
+      } else {
+        const lvl = Math.max(1, fistChargeLevel(bestMs));
+        const pct = Math.min(100, Math.round(fistChargeRatio(bestMs) * 100));
+        text = (fistHands.length > 1 ? '双手 · ' : '') + '握拳蓄力 · Lv.' + lvl + ' · ' + pct + '%';
+      }
     } else if (activeHands.length) {
       const priority = ['ok', 'open', 'fist', 'victory', 'point'];
       key = priority.find(g => activeHands.some(h => h.gesture === g)) || activeHands[0].gesture;
@@ -882,6 +905,7 @@
     if (!state.gestureLayout) return;
     const list = hands || [];
     const now = performance.now();
+    updateFistCharges(list, now);
     updateGestureCursors(list);
     updateGestureHud(list, now);
     if (dom.gestureCoach && !dom.gestureCoach.hidden) {
@@ -898,7 +922,7 @@
     }
     const openCount = list.filter(h => h.gesture === 'open').length;
     if (openCount >= 2) {
-      if (state.gestureComboArmed && now >= state.gestureComboNextAt && !state.modalOpen && !state.gestureNoticeOpen) {
+      if (state.gestureComboArmed && now >= state.gestureComboNextAt && now >= state.gestureComboSuppressUntil && !state.modalOpen && !state.gestureNoticeOpen) {
         state.gestureComboArmed = false;
         state.gestureComboNextAt = now + 1200;
         gestureCombo(now);
@@ -945,19 +969,108 @@
     }
   }
 
-  function gestureFistPop(nx, ny) {
-    const pt = gestureStagePoint(nx, ny);
+  function fistChargeLevel(ms) {
+    let tier = 0;
+    for (let i = 0; i < FIST_CHARGE_LEVELS.length; i++) {
+      if (ms >= FIST_CHARGE_LEVELS[i]) tier = i + 1;
+    }
+    return tier;
+  }
+
+  function fistChargeRatio(ms) {
+    return clamp(ms / FIST_CHARGE_MAX_MS, 0, 1);
+  }
+
+  function applyFistAttractor(entry, now) {
+    if (!state.engine || !entry) return;
+    const held = Math.max(0, now - entry.startedAt);
+    const ratio = fistChargeRatio(held);
+    let jx = 0;
+    let jy = 0;
+    if (ratio > 0.5) {
+      // Long charges start to tremble — the stronger the charge, the wider
+      // and faster the quiver, as if the gathered light is trying to escape.
+      const k = (ratio - 0.5) / 0.5;
+      const amp = Math.min(10, state.h * 0.014) * k;
+      jx = (Math.sin(now * 0.091) * 0.55 + Math.sin(now * 0.147 + 1.3) * 0.3 + (Math.random() - 0.5) * 0.35) * amp;
+      jy = (Math.cos(now * 0.104 + 0.7) * 0.5 + Math.sin(now * 0.132 + 2.1) * 0.28 + (Math.random() - 0.5) * 0.35) * amp;
+    }
+    entry.ox = jx;
+    entry.oy = jy;
+    state.engine.setAttractor(entry.x + jx, entry.y + jy, {
+      charge: ratio,
+      paletteKey: state.gesturePalette || 'gold'
+    });
+  }
+
+  function gestureFistRelease(pt, tier, opts) {
+    const o = opts || {};
+    const full = !!o.fullScreen;
+    const t = clamp(Math.floor(tier || 1), 1, 7);
     const pal = state.gesturePalette || nextAmbientPalette();
-    const alt = ALT_PALETTE[pal] || 'gold';
-    state.engine.explode(pt.x, pt.y, 'ring', pal, { countMul: 0.56, user: false });
-    state.engine.explode(pt.x, pt.y, 'peony', alt, { countMul: 0.34, user: false });
-    spawnGestureBurstFx(pt.x, pt.y, GESTURE_PALETTE_META[pal].hex, true);
+    const meta = GESTURE_PALETTE_META[pal] || GESTURE_PALETTE_META.gold;
+    const altMeta = GESTURE_PALETTE_META[ALT_PALETTE[pal] || 'gold'] || meta;
+    if (state.engine) state.engine.releaseCharged(pt.x, pt.y, t, pal, { fullScreen: full });
+    spawnGestureBurstFx(pt.x, pt.y, meta.hex, t < 3);
+    if (full) {
+      spawnGestureBurstFx(clamp(state.w * 0.22, 16, state.w - 16), clamp(state.h * 0.3, 16, state.h - 16), meta.hex, true);
+      spawnGestureBurstFx(clamp(state.w * 0.78, 16, state.w - 16), clamp(state.h * 0.3, 16, state.h - 16), altMeta.hex, true);
+    }
     state.stats.gestureFistPops++;
+    if (!full) state.stats.gestureFistTierCounts[t - 1]++;
+    state.gestureComboSuppressUntil = performance.now() + 900;
     if (state.soundOn) {
       try {
-        window.NYAudio.explosion({ strength: 0.58, pan: clamp((pt.x / state.w - 0.5) * 1.3, -0.8, 0.8) });
-      } catch (e) { /* ignored */ }
+        window.NYAudio.explosion({ strength: full ? 1 : 0.3 + 0.085 * t, pan: clamp((pt.x / state.w - 0.5) * 1.4, -0.8, 0.8) });
+      } catch (e) { /* audio is optional */ }
+      if (full) {
+        window.setTimeout(() => {
+          if (!state.soundOn) return;
+          try { window.NYAudio.explosion({ strength: 0.34, pan: clamp((pt.x / state.w - 0.5) * 1.2 + 0.2, -0.8, 0.8) }); } catch (e) { /* ignored */ }
+        }, 140);
+      }
     }
+    showGestureTip(full ? '蓄满释放 · 满屏星河 ✦' : 'Lv.' + t + ' · ' + FIST_CHARGE_NAMES[t - 1] + ' ✦', full ? 2300 : 1500);
+  }
+
+  // Keep every charging fist's position/attractor fresh while the hand is
+  // dragged around, emit converging motes, auto-release at max, and clear the
+  // well when no charge is active. Called from each inferred gesture frame.
+  function updateFistCharges(hands, now) {
+    if (!state.engine) return;
+    for (let i = 0; i < hands.length; i++) {
+      const h = hands[i];
+      if (!h || h.gesture !== 'fist') continue;
+      const entry = state.gestureFists.get(h.id);
+      if (!entry) continue;
+      const pt = gestureStagePoint(h.x, h.y);
+      entry.x = pt.x;
+      entry.y = pt.y;
+    }
+    let charging = 0;
+    for (const [id, entry] of state.gestureFists) {
+      if (entry.spent) continue;
+      const held = now - entry.startedAt;
+      if (held >= FIST_CHARGE_MAX_MS) {
+        entry.spent = true;
+        state.stats.gestureFistMaxReleases++;
+        state.gestureOpenSuppress.set(id, now + 15000);
+        gestureFistRelease({ x: entry.x, y: entry.y }, 7, { id, maxed: true, fullScreen: true });
+        continue;
+      }
+      const ratio = fistChargeRatio(held);
+      applyFistAttractor(entry, now);
+      charging++;
+      const interval = 96 - ratio * 48;
+      if (now - (entry.lastMoteAt || 0) >= interval) {
+        entry.lastMoteAt = now;
+        const n = 1 + (Math.random() < ratio * 0.9 ? 1 : 0);
+        for (let k = 0; k < n; k++) {
+          state.engine.emitChargeMote(entry.x + (entry.ox || 0), entry.y + (entry.oy || 0), state.gesturePalette || 'gold', ratio);
+        }
+      }
+    }
+    if (!charging) state.engine.clearAttractor();
   }
 
   function gestureCombo(now) {
@@ -1036,20 +1149,46 @@
       return;
     }
     if (type === 'open' && action === 'start') {
-      gestureBurst(nx, ny, null, 1);
+      const suppressUntil = state.gestureOpenSuppress.get(ev.id) || 0;
+      if (suppressUntil) state.gestureOpenSuppress.delete(ev.id);
+      // Opening the fist that just released a charged burst should show that
+      // release, not also fire the ordinary open-palm pop on top of it.
+      if (!(suppressUntil && now <= suppressUntil)) gestureBurst(nx, ny, null, 1);
     } else if (type === 'fist') {
       const pt = gestureStagePoint(nx, ny);
       if (action === 'start') {
-        state.gestureFists.set(ev.id, now);
-        state.engine.setAttractor(pt.x, pt.y);
+        state.gestureFists.set(ev.id, {
+          startedAt: now, x: pt.x, y: pt.y, spent: false,
+          lastMoteAt: 0, ox: 0, oy: 0
+        });
+        state.gestureOpenSuppress.delete(ev.id);
+        applyFistAttractor(state.gestureFists.get(ev.id), now);
         playGestureSfx('pull', { pan: clamp((nx - 0.5) * 1.4, -0.8, 0.8) });
       } else if (action === 'hold') {
-        state.engine.setAttractor(pt.x, pt.y);
+        const entry = state.gestureFists.get(ev.id);
+        if (entry) {
+          entry.x = pt.x;
+          entry.y = pt.y;
+          if (!entry.spent) applyFistAttractor(entry, now);
+        }
       } else if (action === 'end') {
-        const started = state.gestureFists.get(ev.id) || now;
+        const entry = state.gestureFists.get(ev.id);
         state.gestureFists.delete(ev.id);
+        let released = false;
+        if (entry) {
+          if (!entry.spent) {
+            const held = now - entry.startedAt;
+            const lvl = fistChargeLevel(held);
+            if (lvl >= 1) {
+              gestureFistRelease({ x: entry.x, y: entry.y }, lvl, { id: ev.id, maxed: false });
+              released = true;
+            }
+          } else {
+            state.gestureOpenSuppress.set(ev.id, now + 15000);
+          }
+        }
         state.engine.clearAttractor();
-        if (now - started > 180) gestureFistPop(nx, ny);
+        if (released) state.gestureOpenSuppress.set(ev.id, now + 800);
       }
     } else if (type === 'point') {
       if (action === 'start' || action === 'hold') {
@@ -1088,6 +1227,8 @@
       state.gestureCameraIndex = 0;
       hideGestureCursors();
       state.gestureFists.clear();
+      state.gestureOpenSuppress.clear();
+      state.gestureComboSuppressUntil = 0;
       state.gestureLastWandAt.clear();
       if (state.engine) state.engine.clearAttractor();
     }
@@ -1768,6 +1909,46 @@
     fireUserShot(clientX - rect.left, clientY - rect.top);
   }
 
+  function resetPointerTrail() {
+    state.pointerTrail = null;
+  }
+
+  // A soft comet ribbon that follows the mouse across the sky, or a fingertip
+  // dragged on a touchscreen. It is purely decorative and independent of the
+  // click-to-launch firework (which still fires once on pointerdown).
+  function handleStagePointerMove(e) {
+    if (state.modalOpen || state.gestureNoticeOpen) {
+      state.pointerTrail = null;
+      return;
+    }
+    if (isInteractiveTarget(e.target)) {
+      state.pointerTrail = null;
+      return;
+    }
+    const rect = dom.stage.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (x < 0 || y < 0 || x > rect.width || y > rect.height) {
+      state.pointerTrail = null;
+      return;
+    }
+    const now = performance.now();
+    const tr = state.pointerTrail;
+    if (!tr || now - tr.t > 240) {
+      state.pointerTrail = { x, y, t: now, emittedAt: 0 };
+      return;
+    }
+    const dx = x - tr.x;
+    const dy = y - tr.y;
+    if (dx * dx + dy * dy < 9) return;
+    if (now - tr.emittedAt < 12) return;
+    if (state.engine) state.engine.emitPointerTrail(tr.x, tr.y, x, y, state.gesturePalette || 'gold');
+    tr.x = x;
+    tr.y = y;
+    tr.t = now;
+    tr.emittedAt = now;
+  }
+
   /* ---------- Frame loop ---------- */
 
   function frame(now) {
@@ -1879,6 +2060,14 @@
         attractor: !!(state.engine && state.engine.attractor),
         bursts: state.stats.gestureBursts,
         fistPops: state.stats.gestureFistPops,
+        fistMaxReleases: state.stats.gestureFistMaxReleases,
+        fistTiers: state.stats.gestureFistTierCounts.slice(),
+        fistCharges: Array.from(state.gestureFists.entries()).map(([id, e]) => ({
+          id, spent: !!e.spent, x: Math.round(e.x), y: Math.round(e.y),
+          heldMs: Math.round(performance.now() - e.startedAt),
+          tier: e.spent ? 0 : fistChargeLevel(performance.now() - e.startedAt)
+        })),
+        attractorCharge: state.engine && state.engine.attractor ? Math.round(state.engine.attractor.charge * 100) / 100 : null,
         cycles: state.stats.gestureCycles,
         combos: state.stats.gestureCombos,
         comboLabel: dom.gestureNow ? dom.gestureNow.textContent : null,
@@ -2172,6 +2361,12 @@
         e.preventDefault();
         handleStagePointer(e.clientX, e.clientY, e.target);
       });
+      dom.stage.addEventListener('pointermove', handleStagePointerMove, { passive: true });
+      dom.stage.addEventListener('pointerleave', resetPointerTrail, { passive: true });
+      dom.stage.addEventListener('pointercancel', resetPointerTrail, { passive: true });
+      dom.stage.addEventListener('pointerup', e => {
+        if (e.pointerType !== 'mouse') resetPointerTrail();
+      }, { passive: true });
     } else {
       dom.stage.addEventListener('mousedown', e => {
         if (e.button !== 0) return;
@@ -2183,6 +2378,18 @@
           handleStagePointer(t.clientX, t.clientY, e.target);
         }
       }, { passive: true });
+      dom.stage.addEventListener('mousemove', e => {
+        handleStagePointerMove({ clientX: e.clientX, clientY: e.clientY, target: e.target });
+      }, { passive: true });
+      dom.stage.addEventListener('mouseleave', resetPointerTrail, { passive: true });
+      dom.stage.addEventListener('touchmove', e => {
+        if (e.touches && e.touches.length) {
+          const t = e.touches[0];
+          handleStagePointerMove({ clientX: t.clientX, clientY: t.clientY, target: e.target });
+        }
+      }, { passive: true });
+      dom.stage.addEventListener('touchend', resetPointerTrail, { passive: true });
+      dom.stage.addEventListener('touchcancel', resetPointerTrail, { passive: true });
     }
 
     dom.startBtn.addEventListener('click', e => { e.preventDefault(); startShow('start'); });

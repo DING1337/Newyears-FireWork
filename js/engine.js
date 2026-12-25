@@ -534,8 +534,8 @@
 
     /* ---------- Explosion shells ---------- */
 
-    _pushSpark(s) {
-      if (this.sparks.length >= this.settings.maxSparks) return false;
+    _pushSpark(s, extraCap) {
+      if (this.sparks.length >= this.settings.maxSparks + (extraCap || 0)) return false;
       if (!s.sprite) s.sprite = this.getSparkSprite(s.color);
       if (s.age == null) s.age = 0;
       if (s.px == null) s.px = s.x;
@@ -577,8 +577,9 @@
       const B = this.base;
       const q = this.settings.sparkMul * (o.countMul == null ? 1 : o.countMul);
       const mul = o.countMul == null ? 1 : o.countMul;
-      const kmul = Math.pow(mul, 0.28);
-      const sizeB = B * (o.user ? 1.08 : 0.98);
+      const scale = o.scale == null ? 1 : clamp(o.scale, 0.35, 2.6);
+      const kmul = Math.pow(mul, 0.28) * scale;
+      const sizeB = B * (o.user ? 1.08 : 0.98) * Math.pow(scale, 0.22);
       const rnd = Math.random;
       const rand = (a, b) => a + (b - a) * rnd();
       const col = () => colors[(Math.pow(rnd(), 1.5) * colors.length) | 0];
@@ -789,7 +790,7 @@
 
       this.flashes.push({
         x, y, age: 0, dur: 0.28,
-        size: (205 + rnd() * 40) * B * Math.sqrt(Math.max(0.7, mul)),
+        size: (205 + rnd() * 40) * B * Math.sqrt(Math.max(0.7, mul)) * Math.max(0.78, scale),
         color: colors[1] || colors[0], alpha: o.user ? 0.26 : 0.22
       });
     }
@@ -913,17 +914,225 @@
     setAttractor(x, y, opts) {
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       const o = opts || {};
-      const radius = this.u * (o.radiusFactor == null ? 0.48 : o.radiusFactor);
+      const charge = clamp(o.charge == null ? 0.18 : o.charge, 0, 1);
+      const radius = this.u * (o.radiusFactor == null ? (0.33 + 0.24 * charge) : o.radiusFactor);
       this.attractor = {
         x, y, radius,
-        strength: o.strength == null ? 1380 : o.strength,
-        swirl: o.swirl == null ? 690 : o.swirl,
+        strength: o.strength == null ? (980 + 1750 * charge) : o.strength,
+        swirl: o.swirl == null ? (560 + 620 * charge) : o.swirl,
+        charge,
+        paletteKey: PALETTES[o.paletteKey] ? o.paletteKey : 'gold',
         active: true
       };
     }
 
     clearAttractor() {
       this.attractor = null;
+    }
+
+    // A small mote born around the palm and pulled inward. Together with the
+    // existing ambient sparks caught by the attractor these make the gathered
+    // cluster visibly swirl and follow the hand as it is dragged.
+    emitChargeMote(x, y, paletteKey, ratio) {
+      const pal = PALETTES[paletteKey] || PALETTES.gold;
+      const r = clamp(ratio == null ? 0 : ratio, 0, 1);
+      const U = this.u;
+      const angle = Math.random() * TAU;
+      const dist = U * (0.15 + Math.random() * 0.24) * (0.86 + r * 0.28);
+      const pull = 0.36 + Math.random() * 0.36 + r * 0.28;
+      const spin = (Math.random() < 0.5 ? -1 : 1) * (0.32 + Math.random() * 0.5);
+      const life = 0.7 + Math.random() * 0.78;
+      return this._pushSpark({
+        x: x + Math.cos(angle) * dist,
+        y: y + Math.sin(angle) * dist * 0.82,
+        vx: (-Math.cos(angle) * pull - Math.sin(angle) * spin) * U,
+        vy: (-Math.sin(angle) * pull + Math.cos(angle) * spin) * U,
+        gravity: 0,
+        drag: 0.95 + Math.random() * 0.55 + r * 0.45,
+        life, maxLife: life,
+        size: (4.5 + Math.random() * 3.8) * this.base * (0.88 + r * 0.48),
+        color: pal.colors[(Math.random() * pal.colors.length) | 0],
+        alpha: 0.68 + Math.random() * 0.24,
+        flicker: 8 + Math.random() * 15, flickerDepth: 0.4,
+        flickerPhase: Math.random() * TAU,
+        line: true, chargeMote: true
+      });
+    }
+
+    // Opening a charged fist: kick nearby gathered sparks outward, then run
+    // the tiered charged bloom. opts.fullScreen is true only for the forced
+    // release at maximum charge; every manual release is a single bloom.
+    releaseCharged(x, y, tier, paletteKey, opts) {
+      const t = clamp(Math.floor(tier || 1), 1, 7);
+      const U = this.u;
+      const radius = U * (0.27 + 0.055 * t);
+      const kick = U * (0.08 + 0.028 * t);
+      for (let i = 0; i < this.sparks.length; i++) {
+        const p = this.sparks[i];
+        if (p.screenSpark) continue;
+        const dx = p.x - x;
+        const dy = p.y - y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < radius * radius) {
+          const d = Math.sqrt(d2) || 1;
+          const f = (1 - d / radius) * kick;
+          p.vx += (dx / d) * f;
+          p.vy += (dy / d) * f - U * 0.02 * t;
+          p.life = Math.max(p.life, Math.min(0.9 + t * 0.14, p.maxLife));
+          p.maxLife = Math.max(p.maxLife, p.life);
+        }
+      }
+      return this.explodeCharged(x, y, t, paletteKey, opts);
+    }
+
+    _emitScreenSparkles(count, key, altKey, extraCap) {
+      if (!count) return;
+      const W = this.W;
+      const H = this.H;
+      const U = this.u;
+      const colors = [].concat(
+        (PALETTES[key] || PALETTES.gold).colors,
+        (PALETTES[altKey] || PALETTES.gold).colors
+      );
+      for (let i = 0; i < count; i++) {
+        const life = 0.75 + Math.random() * 1.9;
+        this._pushSpark({
+          x: Math.random() * W,
+          y: Math.random() * H,
+          vx: (Math.random() - 0.5) * U * 0.025,
+          vy: (Math.random() - 0.5) * U * 0.022 + U * 0.008,
+          gravity: U * 0.012,
+          drag: 1.2 + Math.random() * 0.4,
+          life, maxLife: life,
+          size: (3.0 + Math.random() * 5.2) * this.base,
+          color: colors[(Math.random() * colors.length) | 0],
+          alpha: 0.45 + Math.random() * 0.45,
+          flicker: 7 + Math.random() * 16, flickerDepth: 0.6,
+          flickerPhase: Math.random() * TAU,
+          line: false, screenSpark: true
+        }, extraCap || 0);
+      }
+    }
+
+    // Seven charge tiers. A manual release (Lv.1–Lv.7) is always ONE single
+    // chrysanthemum bloom at the palm; each tier gets more petals and a wider
+    // velocity radius than the last. Only opts.fullScreen — the forced release
+    // when the charge reaches its 8 s maximum — fills the whole viewport with
+    // multiple sky bursts, star rain and a wide soft flash.
+    explodeCharged(x, y, tier, paletteKey, opts) {
+      const o = opts || {};
+      const full = !!o.fullScreen;
+      const t = clamp(Math.floor(tier || 1), 1, 7);
+      const key = PALETTES[paletteKey] ? paletteKey : 'gold';
+      const altMap = { red: 'gold', gold: 'red', blue: 'purple', purple: 'blue' };
+      const alt = altMap[key] || 'gold';
+      const gold = 'gold';
+      const W = this.W;
+      const H = this.H;
+      const fire = (px, py, type, pal, mul, user) => {
+        this.explode(
+          clamp(px, W * 0.04, W * 0.96), clamp(py, H * 0.05, H * 0.92),
+          type, pal, { countMul: mul, user: !!user }
+        );
+      };
+
+      if (!full) {
+        // Single firework: larger petals & a bigger spread at every level.
+        // Even Lv.7 stays one bloom — the full-screen storm is reserved for
+        // the maximum-charge forced release below.
+        const scales = [0.86, 1.06, 1.3, 1.6, 1.86, 2.12, 2.36];
+        const counts = [0.92, 1.12, 1.34, 1.58, 1.82, 2.08, 2.34];
+        this.explode(
+          clamp(x, W * 0.06, W * 0.94), clamp(y, H * 0.07, H * 0.9),
+          'chrysanthemum', key,
+          { countMul: counts[t - 1], scale: scales[t - 1], user: true }
+        );
+        return t;
+      }
+      fire(x, y, 'ring', key, 1.8, true);
+      fire(x, y, 'chrysanthemum', alt, 1.28, false);
+      fire(x, y, 'peony', gold, 1.05, false);
+      const pts = [
+        [W * 0.12, H * 0.24], [W * 0.38, H * 0.14], [W * 0.62, H * 0.14], [W * 0.88, H * 0.24],
+        [W * 0.18, H * 0.54], [W * 0.82, H * 0.54], [W * 0.32, H * 0.72], [W * 0.68, H * 0.72],
+        [W * 0.50, H * 0.42], [W * 0.06, H * 0.40], [W * 0.94, H * 0.40]
+      ];
+      const types = ['chrysanthemum', 'ring', 'peony', 'chrysanthemum', 'peony', 'ring', 'willow', 'chrysanthemum', 'peony', 'ring', 'willow'];
+      const pals = [key, alt, gold, alt, gold, key, gold, key, alt, gold, alt];
+      for (let i = 0; i < pts.length; i++) {
+        fire(pts[i][0], pts[i][1], types[i], pals[i], 0.78 + (i % 3) * 0.08, false);
+      }
+      this.flashes.push({
+        x: W * 0.5, y: H * 0.46, age: 0, dur: 0.56,
+        size: Math.max(W, H) * 0.86,
+        color: (PALETTES[key].colors[1] || PALETTES[key].colors[0]), alpha: 0.16
+      });
+      fire(W * 0.5, H * 0.18, 'willow', gold, 1.15, false);
+      this._emitScreenSparkles(620, key, alt, 1200);
+      return t;
+    }
+
+    _drawChargeCore(ctx, nowMs) {
+      const a = this.attractor;
+      if (!a || !a.active) return;
+      const pal = PALETTES[a.paletteKey] || PALETTES.gold;
+      const rgb = hexToRgb(pal.colors[1] || pal.colors[0]);
+      const charge = clamp(a.charge == null ? 0 : a.charge, 0, 1);
+      const R = this.u * (0.066 + 0.058 * charge);
+      const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.012 + charge * 4);
+      const alpha = 0.32 + 0.46 * charge;
+      const halo = ctx.createRadialGradient(a.x, a.y, 0, a.x, a.y, R * 3.1);
+      halo.addColorStop(0, 'rgba(255,255,255,' + (0.34 + 0.34 * charge) + ')');
+      halo.addColorStop(0.18, 'rgba(' + rgb.join(',') + ',' + alpha + ')');
+      halo.addColorStop(0.55, 'rgba(' + rgb.join(',') + ',0.12)');
+      halo.addColorStop(1, 'rgba(' + rgb.join(',') + ',0)');
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, R * 3.1, 0, TAU);
+      ctx.fill();
+
+      ctx.translate(a.x, a.y);
+      ctx.rotate(nowMs * 0.0016 * (0.7 + charge));
+      ctx.strokeStyle = 'rgba(' + rgb.join(',') + ',' + (0.28 + 0.38 * charge) + ')';
+      ctx.lineWidth = Math.max(1, this.u * 0.0031 * (0.8 + charge));
+      ctx.setLineDash([R * 0.36, R * 0.24]);
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 1.55, 0, TAU);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.rotate(-nowMs * 0.0016 * (0.7 + charge));
+      ctx.strokeStyle = pal.colors[0];
+      ctx.lineWidth = Math.max(1.5, this.u * 0.0058);
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 2.02, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(charge, 0.045, 1));
+      ctx.stroke();
+
+      for (let i = 0; i < 7; i++) {
+        const on = charge >= (i + 1) / 7 - 0.025;
+        const ang = -Math.PI / 2 + TAU * (i / 7) + nowMs * 0.0011;
+        const rr = R * 2.02;
+        ctx.fillStyle = on ? pal.colors[1] || pal.colors[0] : 'rgba(255,255,255,0.18)';
+        ctx.beginPath();
+        ctx.arc(Math.cos(ang) * rr, Math.sin(ang) * rr, Math.max(1.3, this.u * (on ? 0.006 : 0.0036)), 0, TAU);
+        ctx.fill();
+      }
+
+      const coreR = R * (0.52 + 0.12 * pulse);
+      const core = ctx.createRadialGradient(0, 0, 0, 0, 0, coreR);
+      core.addColorStop(0, 'rgba(255,255,255,' + (0.66 + 0.26 * charge) + ')');
+      core.addColorStop(0.42, 'rgba(' + rgb.join(',') + ',0.82)');
+      core.addColorStop(1, 'rgba(' + rgb.join(',') + ',0)');
+      ctx.fillStyle = core;
+      ctx.beginPath();
+      ctx.arc(0, 0, coreR, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+      ctx.globalAlpha = 1;
     }
 
     emitWandSpark(x, y, paletteKey, count) {
@@ -947,6 +1156,43 @@
           flickerDepth: 0.32,
           flickerPhase: Math.random() * TAU,
           line: true, wand: true
+        });
+      }
+    }
+
+    // Decorative mouse / touch-drag ribbon. Spawns a handful of tiny trailing
+    // glints along the movement segment; they drift a little, drag quickly and
+    // vanish within a second, leaving a soft comet tail without weighing down
+    // the frame. (The camera "point" gesture has its own continuous stardust.)
+    emitPointerTrail(px, py, x, y, paletteKey) {
+      if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(x) || !Number.isFinite(y)) return;
+      const dx = x - px;
+      const dy = y - py;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 0.5) return;
+      const pal = PALETTES[paletteKey] || PALETTES.gold;
+      const U = this.u;
+      const ux = dx / dist;
+      const uy = dy / dist;
+      const n = Math.min(7, Math.max(1, Math.ceil(dist / 20)));
+      for (let i = 0; i < n; i++) {
+        const k = (i + 0.45) / n;
+        const jitter = (Math.random() - 0.5) * 5.2;
+        const l = 0.5 + Math.random() * 0.65;
+        const speed = U * (0.018 + Math.random() * 0.04);
+        this._pushSpark({
+          x: px + dx * k - uy * jitter,
+          y: py + dy * k + ux * jitter,
+          vx: ux * speed + (Math.random() - 0.5) * U * 0.018,
+          vy: uy * speed + (Math.random() - 0.5) * U * 0.018 - U * 0.006,
+          gravity: U * 0.018, drag: 2.5 + Math.random() * 0.9,
+          life: l, maxLife: l,
+          size: (3.8 + Math.random() * 2.9) * this.base,
+          color: i % 3 === 0 ? '#fff2d6' : pal.colors[(Math.random() * pal.colors.length) | 0],
+          alpha: 0.66 + Math.random() * 0.25,
+          flicker: 6 + Math.random() * 10, flickerDepth: 0.32,
+          flickerPhase: Math.random() * TAU,
+          line: true, pointerTrail: true
         });
       }
     }
@@ -1572,6 +1818,7 @@
           this._paintText(ctx, staticMode, !staticMode);
         }
       }
+      if (this.attractor && this.attractor.active) this._drawChargeCore(ctx, nowMs);
 
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = 1;

@@ -4,7 +4,8 @@
    per-hand gestures → app events.
 
    ✋ open palm  → burst
-   ✊ fist       → gravity well (hold) → release pop
+   ✊ fist       → charged gather that follows the palm → single bloom (7 tiers);
+                   only the forced release at maximum charge fills the screen
    ☝ index       → stardust wand follows fingertip
    ✌ index+middle→ cycle the shell colour theme
    ========================================================================== */
